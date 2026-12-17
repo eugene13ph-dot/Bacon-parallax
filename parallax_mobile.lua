@@ -52,6 +52,9 @@ local function isSilentActive()
     if not Parallax.Flags.SilentEnabled then
         return false
     end
+    if Parallax.IsTouch then
+        return true
+    end
     local mode = Parallax.Flags.SilentKeyMode or "Always"
     if mode == "Always" then
         return true
@@ -1957,6 +1960,9 @@ local function isAimActive()
     if not Parallax.Flags.AimbotEnabled then
         return false
     end
+    if Parallax.IsTouch then
+        return true
+    end
     local mode = Parallax.Flags.AimKeyMode or "Hold"
     if mode == "Always" then
         return true
@@ -2218,9 +2224,17 @@ local function setupSilentAim()
         return
     end
     local oldNc
+    local function forward(self, method, args, argCount)
+        if setnamecallmethod then
+            setnamecallmethod(method)
+            return oldNc(self, table.unpack(args, 1, argCount))
+        end
+        return self[method](self, table.unpack(args, 1, argCount))
+    end
     oldNc = hookmetamethod(game, "__namecall", function(self, ...)
         local method = getnamecallmethod()
         local args = {...}
+        local argCount = select("#", ...)
         local isOurCall = false
         pcall(function()
             if checkcaller then isOurCall = checkcaller() end
@@ -2233,6 +2247,13 @@ local function setupSilentAim()
             silentState.Busy = true
             local okAim, aimPos = pcall(getSilentAimPoint)
             silentState.Busy = false
+            if setnamecallmethod then
+                setnamecallmethod(method)
+            else
+                if not (okAim and aimPos) then
+                    return self[method](self, table.unpack(args, 1, argCount))
+                end
+            end
             if okAim and aimPos then
                 if wantRay then
                     local origin = args[1]
@@ -2249,7 +2270,7 @@ local function setupSilentAim()
                             if want.Magnitude > 1e-6 then
                                 args[2] = want * direction.Magnitude
                             end
-                            return oldNc(self, unpack(args))
+                            return forward(self, method, args, argCount)
                         end
                     end
                 elseif wantFPR then
@@ -2265,7 +2286,7 @@ local function setupSilentAim()
                             if want.Magnitude > 1e-6 then
                                 args[1] = Ray.new(origin, want * dir.Magnitude)
                             end
-                            return oldNc(self, unpack(args))
+                            return forward(self, method, args, argCount)
                         end
                     end
                 elseif wantScreenRay then
@@ -2282,12 +2303,12 @@ local function setupSilentAim()
                         local mp = getMousePos()
                         local nearMouse = (math.abs(px - mp.X) <= 24 and math.abs(py - mp.Y) <= 24)
                             or (math.abs(px - (mp.X - insetX)) <= 24 and math.abs(py - (mp.Y - insetY)) <= 24)
-                        if nearMouse then
+                        if nearMouse or (Parallax.IsTouch and Parallax.TapPoint and (Vector2.new(px, py) - Parallax.TapPoint).Magnitude <= 40) then
                             local sp, on = Camera:WorldToViewportPoint(aimPos)
                             if on then
                                 args[1] = sp.X + (method == "ScreenPointToRay" and insetX or 0)
                                 args[2] = sp.Y + (method == "ScreenPointToRay" and insetY or 0)
-                                return oldNc(self, unpack(args))
+                                return forward(self, method, args, argCount)
                             end
                         end
                     end
@@ -2295,7 +2316,7 @@ local function setupSilentAim()
             end
             end
         end
-        return oldNc(self, unpack(args))
+        return forward(self, method, args, argCount)
     end)
     local oldIdx
     local okIdx = pcall(function()
@@ -2384,7 +2405,6 @@ if IsTouch then
     local vp = Camera.ViewportSize
     Scale = math.clamp(math.min((vp.Y - 16) / 420, (vp.X - 16) / 480), 0.75, 1)
     local RealInput, RealDrawing, RealCamera = UserInput, Drawing, Camera
-    local GuiService = game:GetService("GuiService")
     local lengths = {Position = true, Size = true, PointA = true, PointB = true, PointC = true, From = true, To = true, Radius = true, TextBounds = true}
     local function scaled(key, value, k)
         local t = typeof(value)
@@ -2431,8 +2451,7 @@ if IsTouch then
         end}
     end
     local function toVirtual(p)
-        local inset = GuiService:GetGuiInset()
-        return Vector2.new(p.X + inset.X, p.Y + inset.Y) / Scale
+        return Vector2.new(p.X, p.Y) / Scale
     end
     local function fake(kind)
         return {UserInputType = kind, KeyCode = Enum.KeyCode.Unknown, Position = Vector3.new(point.X, point.Y, 0)}
@@ -2449,6 +2468,11 @@ if IsTouch then
             return
         end
         if not Bridge.visible() then return end
+        local mb = Bridge.menuButton
+        if mb then
+            local at, size, q = mb.AbsolutePosition, mb.AbsoluteSize, input.Position
+            if q.X >= at.X and q.X <= at.X + size.X and q.Y >= at.Y and q.Y <= at.Y + size.Y then return end
+        end
         local p = toVirtual(input.Position)
         local inside = Bridge.inside(p)
         if not inside and (gp or active) then return end
@@ -2585,6 +2609,7 @@ local Library = {
 }
 Library.IsTouch = IsTouch
 Library.Scale = Scale
+Library.Bridge = Bridge
 for _, c in ipairs(TouchConns) do table.insert(Library.Connections, c) end
 --
 local Utility = {}
@@ -3628,7 +3653,7 @@ do
         UIBlock.Parent = InputGUI
         Library._uiBlock = UIBlock
         InputGUI.DisplayOrder = 999999
-        InputGUI.IgnoreGuiInset = true
+        InputGUI.IgnoreGuiInset = not IsTouch
         InputGUI.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
         local blockedBtns = {}
         Library._blockedBtns = blockedBtns
@@ -8758,82 +8783,68 @@ if Parallax.IsTouch then
     protectGui(gui)
     Parallax.MobileGui = gui
 
-    local function button(text, order)
-        local b = Instance.new("TextButton")
-        b.Size = UDim2.fromOffset(52, 52)
-        b.AnchorPoint = Vector2.new(1, 0)
-        b.Position = UDim2.new(1, -10, 0, 60 + (order - 1) * 58)
-        b.BackgroundColor3 = Parallax.Dark3
-        b.BackgroundTransparency = 0.25
-        b.TextColor3 = Parallax.Text
-        b.Font = Enum.Font.GothamBold
-        b.TextSize = 12
-        b.Text = text
-        b.AutoButtonColor = false
-        b.Parent = gui
-        Instance.new("UICorner", b).CornerRadius = UDim.new(1, 0)
-        local stroke = Instance.new("UIStroke", b)
-        stroke.Color = Parallax.Accent2
-        stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-        return b
-    end
+    local menu = Instance.new("TextButton")
+    menu.Size = UDim2.fromOffset(52, 52)
+    menu.Position = UDim2.new(1, -62, 0, 70)
+    menu.BackgroundColor3 = Parallax.Dark3
+    menu.BackgroundTransparency = 0.25
+    menu.TextColor3 = Parallax.Text
+    menu.Font = Enum.Font.GothamBold
+    menu.TextSize = 12
+    menu.Text = "MENU"
+    menu.AutoButtonColor = false
+    menu.Parent = gui
+    Instance.new("UICorner", menu).CornerRadius = UDim.new(1, 0)
+    local stroke = Instance.new("UIStroke", menu)
+    stroke.Color = Parallax.Accent2
+    stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    Library.Bridge.menuButton = menu
 
-    local function bind(b, isToggle, set, get)
-        local function paint()
-            b.BackgroundColor3 = get() and Parallax.Accent or Parallax.Dark3
+    local drag
+    connect(menu.InputBegan, function(input)
+        if input.UserInputType == Enum.UserInputType.Touch and not drag then
+            drag = {input = input, start = input.Position, origin = menu.Position, moved = false}
         end
-        connect(b.InputBegan, function(input)
-            if input.UserInputType ~= Enum.UserInputType.Touch then return end
-            if isToggle() then
-                set(not get())
-                paint()
-                return
-            end
-            set(true)
-            paint()
-            local conn
-            conn = input.Changed:Connect(function()
-                if input.UserInputState == Enum.UserInputState.End or input.UserInputState == Enum.UserInputState.Cancel then
-                    conn:Disconnect()
-                    set(false)
-                    paint()
-                end
-            end)
+    end)
+    connect(UserInputService.InputChanged, function(input)
+        if not drag or input ~= drag.input then return end
+        local d = input.Position - drag.start
+        if not drag.moved and Vector2.new(d.X, d.Y).Magnitude < 8 then return end
+        drag.moved = true
+        local o, area, size = drag.origin, gui.AbsoluteSize, menu.AbsoluteSize
+        local x = math.clamp(o.X.Scale * area.X + o.X.Offset + d.X, 0, area.X - size.X)
+        local y = math.clamp(o.Y.Scale * area.Y + o.Y.Offset + d.Y, 0, area.Y - size.Y)
+        menu.Position = UDim2.fromOffset(x, y)
+    end)
+    connect(UserInputService.InputEnded, function(input)
+        if not drag or input ~= drag.input then return end
+        local tapped = not drag.moved
+        drag = nil
+        if tapped then
+            Library:ChangeVisible(not Library.WindowVisible)
+            Parallax.UI.Visible = Library.WindowVisible
+        end
+    end)
+
+    connect(UserInputService.InputBegan, function(input, gp)
+        if input.UserInputType == Enum.UserInputType.Touch and not gp then
+            Parallax.TapPoint = Vector2.new(input.Position.X, input.Position.Y)
+        end
+    end)
+
+    RunService:BindToRenderStep("ParallaxAim", Enum.RenderPriority.Camera.Value + 1, function(dt)
+        Camera = Workspace.CurrentCamera or Camera
+        applyAim(dt)
+    end)
+
+    if not (hookmetamethod and getnamecallmethod) then
+        warn("[Parallax] silent aim unavailable: executor has no hookmetamethod/getnamecallmethod")
+        pcall(function()
+            game:GetService("StarterGui"):SetCore("SendNotification", {
+                Title = "Parallax", Text = "Silent aim unsupported by this executor", Duration = 8,
+            })
         end)
     end
-
-    connect(button("MENU", 1).Activated, function()
-        Library:ChangeVisible(not Library.WindowVisible)
-        Parallax.UI.Visible = Library.WindowVisible
-    end)
-    bind(button("AIM", 2),
-        function() return Parallax.Flags.AimKeyMode == "Toggle" end,
-        function(v)
-            if Parallax.Flags.AimKeyMode == "Toggle" then aimState.Toggle = v else aimState.Active = v end
-        end,
-        function()
-            if Parallax.Flags.AimKeyMode == "Toggle" then return aimState.Toggle end
-            return aimState.Active
-        end)
-    bind(button("SILENT", 3),
-        function() return Parallax.Flags.SilentKeyMode == "Toggle" end,
-        function(v)
-            local key = Parallax.Flags.SilentKeyMode == "Toggle" and "_SilentToggleState" or "_SilentHoldState"
-            Parallax.Flags[key] = v
-        end,
-        function()
-            local key = Parallax.Flags.SilentKeyMode == "Toggle" and "_SilentToggleState" or "_SilentHoldState"
-            return Parallax.Flags[key] == true
-        end)
-    bind(button("TRIG", 4),
-        function() return Parallax.Flags.TriggerKeyMode == "Toggle" end,
-        function(v)
-            if Parallax.Flags.TriggerKeyMode == "Toggle" then Parallax.Trigger.Toggle = v else Parallax.Trigger.Active = v end
-        end,
-        function()
-            if Parallax.Flags.TriggerKeyMode == "Toggle" then return Parallax.Trigger.Toggle end
-            return Parallax.Trigger.Active
-        end)
 end
 
 function Parallax.SaveConfig(name)
@@ -8933,6 +8944,7 @@ end
 
 local function isTriggerActive()
     if not Parallax.Flags.TriggerEnabled then return false end
+    if Parallax.IsTouch then return true end
     local mode = Parallax.Flags.TriggerKeyMode or "Hold"
     if mode == "Always" then return true end
     if mode == "Toggle" then return Parallax.Trigger.Toggle end
@@ -9418,7 +9430,7 @@ connect(RunService.RenderStepped, function(dt)
             Camera.CameraSubject = myHum
         end
     end
-    applyAim(dt)
+    if not Parallax.IsTouch then applyAim(dt) end
     local fromLine = getMousePos()
     if Parallax.Flags.AimTargetLine and Parallax.TargetPart and isAlive(Parallax.Target) then
         local sp, on = worldToScreen(predictPosition(Parallax.TargetPart) or Parallax.TargetPart.Position)
@@ -9454,6 +9466,7 @@ connect(RunService.RenderStepped, function(dt)
 end)
 
 function Parallax.Unload()
+    if Parallax.IsTouch then pcall(function() RunService:UnbindFromRenderStep("ParallaxAim") end) end
     if Parallax.MobileGui then Parallax.MobileGui:Destroy() end
     if not Parallax.Loaded then return end
     Parallax.Loaded = false
