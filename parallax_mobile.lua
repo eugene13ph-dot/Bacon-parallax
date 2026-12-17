@@ -2400,7 +2400,7 @@ local IsTouch = UserInput.TouchEnabled and not UserInput.MouseEnabled
 local Scale = 1
 local Drawing = Drawing
 local TouchConns = {}
-local Bridge = {}
+local Bridge = {map = {sx = 1, ox = 0, sy = 1, oy = 0}}
 if IsTouch then
     local vp = Camera.ViewportSize
     Scale = math.clamp(math.min((vp.Y - 16) / 420, (vp.X - 16) / 480), 0.75, 1)
@@ -2451,7 +2451,8 @@ if IsTouch then
         end}
     end
     local function toVirtual(p)
-        return Vector2.new(p.X, p.Y) / Scale
+        local m = Bridge.map
+        return Vector2.new(p.X * m.sx + m.ox, p.Y * m.sy + m.oy) / Scale
     end
     local function fake(kind)
         return {UserInputType = kind, KeyCode = Enum.KeyCode.Unknown, Position = Vector3.new(point.X, point.Y, 0)}
@@ -3682,8 +3683,8 @@ do
             local m = UserInput:GetMouseLocation()
             local p, s = WindowFrame.Position, WindowFrame.Size
             local over = Library.WindowVisible and m.X >= p.X and m.X <= p.X + s.X and m.Y >= p.Y and m.Y <= p.Y + s.Y
-            UIBlock.Position = UDim2.new(0, WindowFrame.Position.X * Scale, 0, WindowFrame.Position.Y * Scale)
-            UIBlock.Size = UDim2.new(0, WindowFrame.Size.X * Scale, 0, WindowFrame.Size.Y * Scale)
+            UIBlock.Position = UDim2.new(0, (WindowFrame.Position.X * Scale - Bridge.map.ox) / Bridge.map.sx, 0, (WindowFrame.Position.Y * Scale - Bridge.map.oy) / Bridge.map.sy)
+            UIBlock.Size = UDim2.new(0, WindowFrame.Size.X * Scale / Bridge.map.sx, 0, WindowFrame.Size.Y * Scale / Bridge.map.sy)
             UIBlock.Visible = Library.WindowVisible
             for btn, orig in pairs(blockedBtns) do
                 if btn.Parent then btn.Active = over and false or orig end
@@ -8800,10 +8801,89 @@ if Parallax.IsTouch then
     stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
     Library.Bridge.menuButton = menu
 
+    local calibrationFile = "parallax/touch_calibration.json"
+    local calibrating = false
+
+    local function validMap(m)
+        for _, k in ipairs({"sx", "ox", "sy", "oy"}) do
+            if type(m[k]) ~= "number" or m[k] ~= m[k] then return false end
+        end
+        return m.sx > 0.5 and m.sx < 2 and m.sy > 0.5 and m.sy < 2
+            and math.abs(m.ox) < 250 and math.abs(m.oy) < 250
+    end
+
+    local function calibrate()
+        if calibrating then return end
+        calibrating = true
+        Library:ChangeVisible(false)
+        menu.Visible = false
+
+        local vp = Workspace.CurrentCamera.ViewportSize
+        local targets = {Vector2.new(vp.X * 0.2, vp.Y * 0.3), Vector2.new(vp.X * 0.8, vp.Y * 0.75)}
+        local white = Color3.new(1, 1, 1)
+        local horizontal = makeDrawing("Line", {Thickness = 2, Color = white, Transparency = 1, ZIndex = 1000, Visible = true})
+        local vertical = makeDrawing("Line", {Thickness = 2, Color = white, Transparency = 1, ZIndex = 1000, Visible = true})
+        local label = makeDrawing("Text", {Size = 18, Center = true, Outline = true, Color = white, ZIndex = 1000, Visible = true})
+        label.Position = Vector2.new(vp.X / 2, vp.Y / 2)
+
+        local catcher = Instance.new("TextButton")
+        catcher.Size = UDim2.fromScale(1, 1)
+        catcher.BackgroundColor3 = Color3.new(0, 0, 0)
+        catcher.BackgroundTransparency = 0.5
+        catcher.Text = ""
+        catcher.AutoButtonColor = false
+        catcher.Parent = gui
+
+        local taps = {}
+        local function show(text)
+            local t = targets[#taps + 1]
+            horizontal.From, horizontal.To = t - Vector2.new(18, 0), t + Vector2.new(18, 0)
+            vertical.From, vertical.To = t - Vector2.new(0, 18), t + Vector2.new(0, 18)
+            label.Text = text
+        end
+        show("Tap the centre of the cross (1/2)")
+
+        local conn
+        conn = catcher.InputBegan:Connect(function(input)
+            if input.UserInputType ~= Enum.UserInputType.Touch then return end
+            table.insert(taps, Vector2.new(input.Position.X, input.Position.Y))
+            if #taps == 1 then
+                show("Tap the centre of the cross (2/2)")
+                return
+            end
+            local a, b = taps[1], taps[2]
+            local m = {sx = (targets[2].X - targets[1].X) / (b.X - a.X), sy = (targets[2].Y - targets[1].Y) / (b.Y - a.Y)}
+            m.ox = targets[1].X - a.X * m.sx
+            m.oy = targets[1].Y - a.Y * m.sy
+            if not validMap(m) then
+                table.clear(taps)
+                show("Missed. Tap the centre of the cross (1/2)")
+                return
+            end
+            Library.Bridge.map = m
+            m.width, m.height = vp.X, vp.Y
+            pcall(function()
+                if makefolder and isfolder and not isfolder("parallax") then makefolder("parallax") end
+                writefile(calibrationFile, HttpService:JSONEncode(m))
+            end)
+            conn:Disconnect()
+            catcher:Destroy()
+            dropDrawing(horizontal)
+            dropDrawing(vertical)
+            dropDrawing(label)
+            menu.Visible = true
+            calibrating = false
+            task.delay(0.15, function()
+                Library:ChangeVisible(true)
+                Parallax.UI.Visible = true
+            end)
+        end)
+    end
+
     local drag
     connect(menu.InputBegan, function(input)
         if input.UserInputType == Enum.UserInputType.Touch and not drag then
-            drag = {input = input, start = input.Position, origin = menu.Position, moved = false}
+            drag = {input = input, start = input.Position, origin = menu.Position, moved = false, at = os.clock()}
         end
     end)
     connect(UserInputService.InputChanged, function(input)
@@ -8819,8 +8899,11 @@ if Parallax.IsTouch then
     connect(UserInputService.InputEnded, function(input)
         if not drag or input ~= drag.input then return end
         local tapped = not drag.moved
+        local held = os.clock() - drag.at
         drag = nil
-        if tapped then
+        if tapped and held >= 1.5 then
+            calibrate()
+        elseif tapped then
             Library:ChangeVisible(not Library.WindowVisible)
             Parallax.UI.Visible = Library.WindowVisible
         end
@@ -8836,6 +8919,14 @@ if Parallax.IsTouch then
         Camera = Workspace.CurrentCamera or Camera
         applyAim(dt)
     end)
+
+    local loaded, saved = pcall(function() return HttpService:JSONDecode(readfile(calibrationFile)) end)
+    local vp = Workspace.CurrentCamera.ViewportSize
+    if loaded and type(saved) == "table" and validMap(saved) and saved.width == vp.X and saved.height == vp.Y then
+        Library.Bridge.map = saved
+    else
+        calibrate()
+    end
 
     if not (hookmetamethod and getnamecallmethod) then
         warn("[Parallax] silent aim unavailable: executor has no hookmetamethod/getnamecallmethod")
