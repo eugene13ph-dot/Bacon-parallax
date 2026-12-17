@@ -2400,36 +2400,133 @@ local IsTouch = UserInput.TouchEnabled and not UserInput.MouseEnabled
 local Scale = 1
 local Drawing = Drawing
 local TouchConns = {}
-local Bridge = {map = {sx = 1, ox = 0, sy = 1, oy = 0}}
+local Bridge = {}
 if IsTouch then
-    local vp = Camera.ViewportSize
-    Scale = math.clamp(math.min((vp.Y - 16) / 420, (vp.X - 16) / 480), 0.75, 1)
     local RealInput, RealDrawing, RealCamera = UserInput, Drawing, Camera
-    local lengths = {Position = true, Size = true, PointA = true, PointB = true, PointC = true, From = true, To = true, Radius = true, TextBounds = true}
-    local function scaled(key, value, k)
-        local t = typeof(value)
-        if lengths[key] and (t == "Vector2" or t == "number") then return value * k end
-        return value
+    local TextService = game:GetService("TextService")
+    local screen = Instance.new("ScreenGui")
+    screen.Name = "ParallaxMenu"
+    screen.ResetOnSpawn = false
+    screen.DisplayOrder = 999998
+    screen.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    screen.Parent = (gethui and gethui()) or CoreGui
+    local root = Instance.new("Frame")
+    root.BackgroundTransparency = 1
+    root.Size = UDim2.fromScale(1, 1)
+    root.Parent = screen
+    Bridge.root = root
+    table.insert(TouchConns, {Disconnect = function() screen:Destroy() end})
+
+    local area = root.AbsoluteSize
+    if area.X < 100 or area.Y < 100 then
+        area = RealCamera.ViewportSize - Vector2.new(0, 58)
     end
+    Scale = math.clamp(math.min((area.Y - 8) / 420, (area.X - 8) / 480), 0.75, 1)
+    Bridge.area_size = area / Scale
+
+    local imageFiles = {}
+    local imageCount = 0
+    local function imageAsset(data)
+        if type(data) ~= "string" or data == "" then return "" end
+        if string.sub(data, 1, 3) == "rbx" then return data end
+        if imageFiles[data] then return imageFiles[data] end
+        local ok, asset = pcall(function()
+            imageCount += 1
+            local path = "parallax_menu_image" .. imageCount .. ".png"
+            writefile(path, data)
+            return getcustomasset(path)
+        end)
+        imageFiles[data] = ok and asset or ""
+        return imageFiles[data]
+    end
+
     Drawing = {Fonts = RealDrawing.Fonts, new = function(class)
-        local obj = RealDrawing.new(class)
-        local cache = {}
+        local props = {
+            Visible = false, Transparency = 1, ZIndex = 1, Color = Color3.new(1, 1, 1),
+            Position = Vector2.zero, Size = class == "Text" and 13 or Vector2.zero,
+            Filled = false, Thickness = 1, Text = "", Center = false, Outline = false,
+            PointA = Vector2.zero, PointB = Vector2.zero, PointC = Vector2.zero,
+        }
+        local kind = class == "Text" and "TextLabel" or class == "Image" and "ImageLabel" or "Frame"
+        local gui = Instance.new(kind)
+        gui.BorderSizePixel = 0
+        gui.BackgroundTransparency = 1
+        gui.Visible = false
+        local stroke
+        if class == "Square" then
+            stroke = Instance.new("UIStroke")
+            stroke.LineJoinMode = Enum.LineJoinMode.Miter
+            stroke.Enabled = false
+            stroke.Parent = gui
+        elseif class == "Text" then
+            gui.Font = Enum.Font.Code
+            gui.TextXAlignment = Enum.TextXAlignment.Left
+            gui.TextYAlignment = Enum.TextYAlignment.Top
+        end
+        gui.Parent = root
+
+        local function textBounds()
+            return TextService:GetTextSize(tostring(props.Text), math.max(1, math.floor(props.Size * Scale + 0.5)), Enum.Font.Code, Vector2.new(10000, 10000))
+        end
+        local function render()
+            local alpha = 1 - math.clamp(props.Transparency, 0, 1)
+            gui.Visible = props.Visible == true
+            gui.ZIndex = props.ZIndex
+            local position, size = props.Position * Scale, props.Size
+            if class == "Text" then
+                local bounds = textBounds()
+                if props.Center then position -= Vector2.new(bounds.X / 2, 0) end
+                gui.Text = tostring(props.Text)
+                gui.TextSize = math.max(1, math.floor(size * Scale + 0.5))
+                gui.TextColor3 = props.Color
+                gui.TextTransparency = alpha
+                gui.TextStrokeTransparency = props.Outline and alpha or 1
+                gui.Size = UDim2.fromOffset(bounds.X + 2, bounds.Y)
+            elseif class == "Triangle" then
+                local a, b, c = props.PointA * Scale, props.PointB * Scale, props.PointC * Scale
+                position = Vector2.new(math.min(a.X, b.X, c.X), math.min(a.Y, b.Y, c.Y))
+                local far = Vector2.new(math.max(a.X, b.X, c.X), math.max(a.Y, b.Y, c.Y))
+                gui.Size = UDim2.fromOffset(far.X - position.X, far.Y - position.Y)
+                gui.BackgroundColor3 = props.Color
+                gui.BackgroundTransparency = math.max(alpha, 0.4)
+            else
+                size = size * Scale
+                gui.Size = UDim2.fromOffset(size.X, size.Y)
+                if class == "Image" then
+                    gui.Image = imageAsset(props.Data)
+                    gui.ImageTransparency = alpha
+                elseif class == "Square" then
+                    gui.BackgroundColor3 = props.Color
+                    gui.BackgroundTransparency = props.Filled and alpha or 1
+                    stroke.Enabled = not props.Filled
+                    stroke.Color = props.Color
+                    stroke.Thickness = math.max(1, props.Thickness)
+                    stroke.Transparency = alpha
+                end
+            end
+            gui.Position = UDim2.fromOffset(position.X, position.Y)
+        end
+
         return setmetatable({}, {
             __index = function(_, key)
                 if key == "Remove" or key == "Destroy" then
-                    return function() obj:Remove() end
+                    return function() gui:Destroy() end
                 end
-                if cache[key] ~= nil then return cache[key] end
-                return scaled(key, obj[key], 1 / Scale)
+                if key == "TextBounds" then return textBounds() / Scale end
+                return props[key]
             end,
             __newindex = function(_, key, value)
-                if key ~= "Data" then cache[key] = value end
-                obj[key] = scaled(key, value, Scale)
+                props[key] = value
+                render()
             end,
         })
     end}
     Camera = setmetatable({}, {__index = function(_, key)
-        if key == "ViewportSize" then return RealCamera.ViewportSize / Scale end
+        if key == "ViewportSize" then
+            local size = root.AbsoluteSize
+            if size.X < 100 or size.Y < 100 then size = area end
+            return size / Scale
+        end
         return RealCamera[key]
     end})
 
@@ -2451,8 +2548,8 @@ if IsTouch then
         end}
     end
     local function toVirtual(p)
-        local m = Bridge.map
-        return Vector2.new(p.X * m.sx + m.ox, p.Y * m.sy + m.oy) / Scale
+        local origin = root.AbsolutePosition
+        return Vector2.new(p.X - origin.X, p.Y - origin.Y) / Scale
     end
     local function fake(kind)
         return {UserInputType = kind, KeyCode = Enum.KeyCode.Unknown, Position = Vector3.new(point.X, point.Y, 0)}
@@ -2468,7 +2565,7 @@ if IsTouch then
             for _, fn in ipairs(table.clone(lists.InputBegan)) do task.spawn(fn, input, gp) end
             return
         end
-        if Bridge.calibrating or not Bridge.visible() then return end
+        if not Bridge.visible() then return end
         local mb = Bridge.menuButton
         if mb then
             local at, size, q = mb.AbsolutePosition, mb.AbsoluteSize, input.Position
@@ -3630,10 +3727,6 @@ do
             end, false, Enum.UserInputType.MouseWheel)
         end)
         Bridge.visible = function() return Library.WindowVisible end
-        Bridge.corners = function()
-            local p, s = WindowFrame.Position, WindowFrame.Size
-            return p * Scale, (p + s) * Scale
-        end
         Bridge.inside = function(m)
             local p, s = WindowFrame.Position, WindowFrame.Size
             return m.X >= p.X and m.X <= p.X + s.X and m.Y >= p.Y and m.Y <= p.Y + s.Y
@@ -3655,7 +3748,7 @@ do
         UIBlock.Text = ""
         UIBlock.BorderSizePixel = 0
         UIBlock.ZIndex = 1000
-        UIBlock.Parent = InputGUI
+        UIBlock.Parent = Bridge.root or InputGUI
         Library._uiBlock = UIBlock
         InputGUI.DisplayOrder = 999999
         InputGUI.IgnoreGuiInset = not IsTouch
@@ -3687,8 +3780,8 @@ do
             local m = UserInput:GetMouseLocation()
             local p, s = WindowFrame.Position, WindowFrame.Size
             local over = Library.WindowVisible and m.X >= p.X and m.X <= p.X + s.X and m.Y >= p.Y and m.Y <= p.Y + s.Y
-            UIBlock.Position = UDim2.new(0, (WindowFrame.Position.X * Scale - Bridge.map.ox) / Bridge.map.sx, 0, (WindowFrame.Position.Y * Scale - Bridge.map.oy) / Bridge.map.sy)
-            UIBlock.Size = UDim2.new(0, WindowFrame.Size.X * Scale / Bridge.map.sx, 0, WindowFrame.Size.Y * Scale / Bridge.map.sy)
+            UIBlock.Position = UDim2.new(0, WindowFrame.Position.X * Scale, 0, WindowFrame.Position.Y * Scale)
+            UIBlock.Size = UDim2.new(0, WindowFrame.Size.X * Scale, 0, WindowFrame.Size.Y * Scale)
             UIBlock.Visible = Library.WindowVisible
             for btn, orig in pairs(blockedBtns) do
                 if btn.Parent then btn.Active = over and false or orig end
@@ -7955,8 +8048,8 @@ local Window
 do
     local size = Vector2.new(550, 620)
     if Parallax.IsTouch then
-        local vp = Camera.ViewportSize / Library.Scale
-        size = Vector2.new(math.floor(math.min(550, vp.X - 16)), math.floor(math.min(620, vp.Y - 16)))
+        local vp = Library.Bridge.area_size
+        size = Vector2.new(math.floor(math.min(550, vp.X - 8)), math.floor(math.min(620, vp.Y - 8)))
     end
     Window = Library.Window("Parallax", size)
 end
@@ -8805,77 +8898,10 @@ if Parallax.IsTouch then
     stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
     Library.Bridge.menuButton = menu
 
-    local calibrationFile = "parallax/touch_calibration_v2.json"
-    local calibrating = false
-
-    local function validMap(m)
-        for _, k in ipairs({"sx", "ox", "sy", "oy"}) do
-            if type(m[k]) ~= "number" or m[k] ~= m[k] then return false end
-        end
-        return m.sx > 0.5 and m.sx < 2 and m.sy > 0.5 and m.sy < 2
-            and math.abs(m.ox) < 250 and math.abs(m.oy) < 250
-    end
-
-    local function calibrate()
-        if calibrating then return end
-        calibrating = true
-        Library.Bridge.calibrating = true
-        Library:ChangeVisible(true)
-        Parallax.UI.Visible = true
-
-        local label = Instance.new("TextLabel")
-        label.AnchorPoint = Vector2.new(0.5, 0)
-        label.Position = UDim2.new(0.5, 0, 0, 4)
-        label.Size = UDim2.fromOffset(360, 40)
-        label.BackgroundColor3 = Parallax.Accent
-        label.TextColor3 = Color3.new(1, 1, 1)
-        label.Font = Enum.Font.GothamBold
-        label.TextSize = 14
-        label.TextWrapped = true
-        label.ZIndex = 2000
-        label.Text = "Calibrate 1/2: tap the TOP-LEFT corner of the menu"
-        label.Parent = gui
-
-        local taps = {}
-        local conn
-        conn = UserInputService.InputBegan:Connect(function(input)
-            if input.UserInputType ~= Enum.UserInputType.Touch then return end
-            table.insert(taps, Vector2.new(input.Position.X, input.Position.Y))
-            if #taps == 1 then
-                label.Text = "Calibrate 2/2: tap the BOTTOM-RIGHT corner of the menu"
-                return
-            end
-            local first, second = Library.Bridge.corners()
-            local a, b = taps[1], taps[2]
-            local m = {sx = (second.X - first.X) / (b.X - a.X), sy = (second.Y - first.Y) / (b.Y - a.Y)}
-            m.ox = first.X - a.X * m.sx
-            m.oy = first.Y - a.Y * m.sy
-            if not validMap(m) then
-                table.clear(taps)
-                label.Text = "Missed. Tap the TOP-LEFT corner of the menu"
-                return
-            end
-            Library.Bridge.map = m
-            local vp = Workspace.CurrentCamera.ViewportSize
-            m.width, m.height = vp.X, vp.Y
-            pcall(function()
-                if makefolder and isfolder and not isfolder("parallax") then makefolder("parallax") end
-                writefile(calibrationFile, HttpService:JSONEncode(m))
-            end)
-            conn:Disconnect()
-            label:Destroy()
-            task.delay(0.2, function()
-                calibrating = false
-                Library.Bridge.calibrating = false
-            end)
-        end)
-        table.insert(Parallax.Connections, conn)
-    end
-
     local drag
     connect(menu.InputBegan, function(input)
         if input.UserInputType == Enum.UserInputType.Touch and not drag then
-            drag = {input = input, start = input.Position, origin = menu.Position, moved = false, at = os.clock()}
+            drag = {input = input, start = input.Position, origin = menu.Position, moved = false}
         end
     end)
     connect(UserInputService.InputChanged, function(input)
@@ -8891,11 +8917,8 @@ if Parallax.IsTouch then
     connect(UserInputService.InputEnded, function(input)
         if not drag or input ~= drag.input then return end
         local tapped = not drag.moved
-        local held = os.clock() - drag.at
         drag = nil
-        if tapped and held >= 1.5 then
-            calibrate()
-        elseif tapped then
+        if tapped then
             Library:ChangeVisible(not Library.WindowVisible)
             Parallax.UI.Visible = Library.WindowVisible
         end
@@ -8911,14 +8934,6 @@ if Parallax.IsTouch then
         Camera = Workspace.CurrentCamera or Camera
         applyAim(dt)
     end)
-
-    local loaded, saved = pcall(function() return HttpService:JSONDecode(readfile(calibrationFile)) end)
-    local vp = Workspace.CurrentCamera.ViewportSize
-    if loaded and type(saved) == "table" and validMap(saved) and saved.width == vp.X and saved.height == vp.Y then
-        Library.Bridge.map = saved
-    else
-        calibrate()
-    end
 
     if not (hookmetamethod and getnamecallmethod) then
         warn("[Parallax] silent aim unavailable: executor has no hookmetamethod/getnamecallmethod")
