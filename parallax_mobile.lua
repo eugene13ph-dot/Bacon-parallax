@@ -2468,7 +2468,7 @@ if IsTouch then
             for _, fn in ipairs(table.clone(lists.InputBegan)) do task.spawn(fn, input, gp) end
             return
         end
-        if not Bridge.visible() then return end
+        if Bridge.calibrating or not Bridge.visible() then return end
         local mb = Bridge.menuButton
         if mb then
             local at, size, q = mb.AbsolutePosition, mb.AbsoluteSize, input.Position
@@ -3630,6 +3630,10 @@ do
             end, false, Enum.UserInputType.MouseWheel)
         end)
         Bridge.visible = function() return Library.WindowVisible end
+        Bridge.corners = function()
+            local p, s = WindowFrame.Position, WindowFrame.Size
+            return p * Scale, (p + s) * Scale
+        end
         Bridge.inside = function(m)
             local p, s = WindowFrame.Position, WindowFrame.Size
             return m.X >= p.X and m.X <= p.X + s.X and m.Y >= p.Y and m.Y <= p.Y + s.Y
@@ -8801,7 +8805,7 @@ if Parallax.IsTouch then
     stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
     Library.Bridge.menuButton = menu
 
-    local calibrationFile = "parallax/touch_calibration.json"
+    local calibrationFile = "parallax/touch_calibration_v2.json"
     local calibrating = false
 
     local function validMap(m)
@@ -8815,69 +8819,57 @@ if Parallax.IsTouch then
     local function calibrate()
         if calibrating then return end
         calibrating = true
-        Library:ChangeVisible(false)
-        menu.Visible = false
+        Library.Bridge.calibrating = true
+        Library:ChangeVisible(true)
+        Parallax.UI.Visible = true
 
-        local vp = Workspace.CurrentCamera.ViewportSize
-        local targets = {Vector2.new(vp.X * 0.2, vp.Y * 0.3), Vector2.new(vp.X * 0.8, vp.Y * 0.75)}
-        local white = Color3.new(1, 1, 1)
-        local horizontal = makeDrawing("Line", {Thickness = 2, Color = white, Transparency = 1, ZIndex = 1000, Visible = true})
-        local vertical = makeDrawing("Line", {Thickness = 2, Color = white, Transparency = 1, ZIndex = 1000, Visible = true})
-        local label = makeDrawing("Text", {Size = 18, Center = true, Outline = true, Color = white, ZIndex = 1000, Visible = true})
-        label.Position = Vector2.new(vp.X / 2, vp.Y / 2)
-
-        local catcher = Instance.new("TextButton")
-        catcher.Size = UDim2.fromScale(1, 1)
-        catcher.BackgroundColor3 = Color3.new(0, 0, 0)
-        catcher.BackgroundTransparency = 0.5
-        catcher.Text = ""
-        catcher.AutoButtonColor = false
-        catcher.Parent = gui
+        local label = Instance.new("TextLabel")
+        label.AnchorPoint = Vector2.new(0.5, 0)
+        label.Position = UDim2.new(0.5, 0, 0, 4)
+        label.Size = UDim2.fromOffset(360, 40)
+        label.BackgroundColor3 = Parallax.Accent
+        label.TextColor3 = Color3.new(1, 1, 1)
+        label.Font = Enum.Font.GothamBold
+        label.TextSize = 14
+        label.TextWrapped = true
+        label.ZIndex = 2000
+        label.Text = "Calibrate 1/2: tap the TOP-LEFT corner of the menu"
+        label.Parent = gui
 
         local taps = {}
-        local function show(text)
-            local t = targets[#taps + 1]
-            horizontal.From, horizontal.To = t - Vector2.new(18, 0), t + Vector2.new(18, 0)
-            vertical.From, vertical.To = t - Vector2.new(0, 18), t + Vector2.new(0, 18)
-            label.Text = text
-        end
-        show("Tap the centre of the cross (1/2)")
-
         local conn
-        conn = catcher.InputBegan:Connect(function(input)
+        conn = UserInputService.InputBegan:Connect(function(input)
             if input.UserInputType ~= Enum.UserInputType.Touch then return end
             table.insert(taps, Vector2.new(input.Position.X, input.Position.Y))
             if #taps == 1 then
-                show("Tap the centre of the cross (2/2)")
+                label.Text = "Calibrate 2/2: tap the BOTTOM-RIGHT corner of the menu"
                 return
             end
+            local first, second = Library.Bridge.corners()
             local a, b = taps[1], taps[2]
-            local m = {sx = (targets[2].X - targets[1].X) / (b.X - a.X), sy = (targets[2].Y - targets[1].Y) / (b.Y - a.Y)}
-            m.ox = targets[1].X - a.X * m.sx
-            m.oy = targets[1].Y - a.Y * m.sy
+            local m = {sx = (second.X - first.X) / (b.X - a.X), sy = (second.Y - first.Y) / (b.Y - a.Y)}
+            m.ox = first.X - a.X * m.sx
+            m.oy = first.Y - a.Y * m.sy
             if not validMap(m) then
                 table.clear(taps)
-                show("Missed. Tap the centre of the cross (1/2)")
+                label.Text = "Missed. Tap the TOP-LEFT corner of the menu"
                 return
             end
             Library.Bridge.map = m
+            local vp = Workspace.CurrentCamera.ViewportSize
             m.width, m.height = vp.X, vp.Y
             pcall(function()
                 if makefolder and isfolder and not isfolder("parallax") then makefolder("parallax") end
                 writefile(calibrationFile, HttpService:JSONEncode(m))
             end)
             conn:Disconnect()
-            catcher:Destroy()
-            dropDrawing(horizontal)
-            dropDrawing(vertical)
-            dropDrawing(label)
-            menu.Visible = true
-            calibrating = false
-            task.delay(0.15, function()
-                Library:ChangeVisible(true)
-                Parallax.UI.Visible = true
+            label:Destroy()
+            task.delay(0.2, function()
+                calibrating = false
+                Library.Bridge.calibrating = false
             end)
         end)
+        table.insert(Parallax.Connections, conn)
     end
 
     local drag
